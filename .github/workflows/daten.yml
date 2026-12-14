@@ -1,0 +1,54 @@
+name: Daten aktualisieren
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency:
+  group: daten
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: DIGIWAY Paket laden
+        run: |
+          URL=https://digiway-prod.fsn1.your-objectstorage.com/latest/latest_geojson.zip
+          STAND=$(curl -sfI "$URL" | tr -d '\r' | awk -F': ' 'tolower($1)=="last-modified"{print $2}')
+          STAND=$(date -u -d "$STAND" +%F)
+          echo "STAND=$STAND" >> "$GITHUB_ENV"
+          curl -sfL --retry 3 -o /tmp/digiway.zip "$URL"
+          mkdir -p /tmp/dw
+          unzip -o -j /tmp/digiway.zip FC1_latest.geojson FC2_latest.geojson -d /tmp/dw
+          ls -la /tmp/dw
+
+      - name: data.js erstellen
+        run: node --max-old-space-size=6000 tools/build.mjs /tmp/dw data.js "$STAND"
+
+      - name: Änderungen übernehmen
+        run: |
+          if git diff --quiet -- data.js && git ls-files --error-unmatch data.js >/dev/null 2>&1; then
+            echo "Keine Änderung"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898341+github-actions[bot]@users.noreply.github.com"
+          git add data.js
+          git commit -m "Daten DIGIWAY Stand $STAND"
+          git push
+          gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds" >/dev/null || true
+        env:
+          GH_TOKEN: ${{ github.token }}
